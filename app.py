@@ -1,12 +1,17 @@
 
 from flask import Flask, jsonify, request
+import sqlite3
 
 app = Flask(__name__)
 
-students = [
-    {"id": 1, "name": "Rahul", "marks": 85},
-    {"id": 2, "name": "Priya", "marks": 90}
-]
+DATABASE = "database.db"
+
+
+# Connect to database
+def get_db_connection():
+    connection = sqlite3.connect(DATABASE)
+    connection.row_factory = sqlite3.Row
+    return connection
 
 
 # HOME
@@ -21,62 +26,99 @@ def home():
 # GET: Show all students
 @app.route("/students", methods=["GET"])
 def get_students():
-    return jsonify(students)
+    connection = get_db_connection()
+
+    students = connection.execute(
+        "SELECT * FROM students"
+    ).fetchall()
+
+    connection.close()
+
+    return jsonify([dict(student) for student in students])
 
 
-# POST: Add a new student
+# POST: Add a student
 @app.route("/students", methods=["POST"])
 def add_student():
-    new_student = request.get_json()
+    data = request.get_json()
 
-    if not new_student:
-        return jsonify({"message": "Student data required"}), 400
+    if not data or not all(key in data for key in ("id", "name", "marks")):
+        return jsonify({"message": "id, name and marks are required"}), 400
 
-    students.append(new_student)
+    connection = get_db_connection()
 
-    return jsonify({
-        "message": "Student added successfully",
-        "student": new_student
-    }), 201
+    try:
+        connection.execute(
+            "INSERT INTO students (id, name, marks) VALUES (?, ?, ?)",
+            (data["id"], data["name"], data["marks"])
+        )
+        connection.commit()
+
+        return jsonify({
+            "message": "Student added successfully"
+        }), 201
+
+    except sqlite3.IntegrityError:
+        return jsonify({"message": "Student ID already exists"}), 409
+
+    finally:
+        connection.close()
 
 
-# PUT: Update student
+# PUT: Update a student
 @app.route("/students/<int:student_id>", methods=["PUT"])
 def update_student(student_id):
-    updated_data = request.get_json()
+    data = request.get_json()
 
-    if not updated_data:
+    if not data:
         return jsonify({"message": "Update data required"}), 400
 
-    for student in students:
-        if student["id"] == student_id:
-            student["name"] = updated_data.get(
-                "name", student["name"]
-            )
-            student["marks"] = updated_data.get(
-                "marks", student["marks"]
-            )
+    connection = get_db_connection()
 
-            return jsonify({
-                "message": "Student updated successfully",
-                "student": student
-            })
+    student = connection.execute(
+        "SELECT * FROM students WHERE id = ?",
+        (student_id,)
+    ).fetchone()
 
-    return jsonify({"message": "Student not found"}), 404
+    if student is None:
+        connection.close()
+        return jsonify({"message": "Student not found"}), 404
+
+    name = data.get("name", student["name"])
+    marks = data.get("marks", student["marks"])
+
+    connection.execute(
+        "UPDATE students SET name = ?, marks = ? WHERE id = ?",
+        (name, marks, student_id)
+    )
+
+    connection.commit()
+    connection.close()
+
+    return jsonify({
+        "message": "Student updated successfully"
+    })
 
 
-# DELETE: Remove student
+# DELETE: Remove a student
 @app.route("/students/<int:student_id>", methods=["DELETE"])
 def delete_student(student_id):
-    for student in students:
-        if student["id"] == student_id:
-            students.remove(student)
+    connection = get_db_connection()
 
-            return jsonify({
-                "message": "Student deleted successfully"
-            })
+    cursor = connection.execute(
+        "DELETE FROM students WHERE id = ?",
+        (student_id,)
+    )
 
-    return jsonify({"message": "Student not found"}), 404
+    connection.commit()
+    connection.close()
+
+    if cursor.rowcount == 0:
+        return jsonify({"message": "Student not found"}), 404
+
+    return jsonify({
+        "message": "Student deleted successfully"
+    })
 
 
 if __name__ == "__main__":
